@@ -19,6 +19,9 @@ in any Node.js project.
   Chinese file paths, commit messages and error text survive round-trips.
 - Parses `status` / `update` / `diff` / `log` output into typed structures, including the update
   columns most wrappers drop: property updates, tree conflicts, and `C`/`G`/`R`/`E` statuses.
+- Handles `diff`'s **mixed-encoding** output: a native Windows `svn` prints the `Index:` / `---` /
+  `+++` path headers in the local code page (GBK) while hunk lines keep the file's own bytes (UTF-8).
+  `diff` is decoded line-by-line, so the content you read is never mangled by the headers.
 - Detects unresolved conflicts **before** committing, from both `svn status` and the conflict markers
   inside file content.
 - Reports failures as a typed `SvnError` with a `kind` (timeout / output limit / not-found / conflict /
@@ -123,6 +126,9 @@ Obsidian 插件共用，也可用于任意 Node.js 项目。
   报错文本都不会被改写。
 - 把 `status` / `update` / `diff` / `log` 的输出解析成类型化结构，并覆盖多数封装会丢掉的 update
   状态列：属性更新、树冲突，以及 `C`/`G`/`R`/`E` 等状态。
+- 单独处理 `diff` 的**混排编码**：原生 Windows 的 `svn` 把 `Index:` / `---` / `+++` 路径头按本机
+  代码页（GBK）打印、hunk 内容行保持文件原字节（UTF-8）；`diff` 按行分流解码，正文不会被路径头
+  带成乱码。
 - 提交前检查未解决的冲突：同时查 `svn status` 与文件内容里的冲突标记（两重保险）。
 - 失败以类型化 `SvnError` 抛出，带 `kind`（超时 / 输出超限 / 未安装 / 冲突 / 认证 …），而不是
   一个无法分诊的退出码。

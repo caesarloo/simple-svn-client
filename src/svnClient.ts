@@ -16,9 +16,9 @@
  * 写操作失败抛错、`commit` 返回 string、`autoAdd` 重试、`diff()` 第三参数取值不变；
  * 新增能力一律以「可选选项 / 新增方法 / 新增字段」形式出现。
  */
-import { decodeSvnOutput, type SvnOutputEncoding } from "./encoding";
+import { decodeSvnDiffOutput, decodeSvnOutput, type SvnOutputEncoding } from "./encoding";
 import { SvnError } from "./errors";
-import { DEFAULT_MAX_BUFFER_BYTES, runSvn, type SvnExecOptions, type SvnLogger } from "./exec";
+import { DEFAULT_MAX_BUFFER_BYTES, runSvn, runSvnRaw, type SvnExecOptions, type SvnLogger } from "./exec";
 import { parseFrontmatter } from "./frontmatter";
 import {
   normalizeDiffLines,
@@ -176,6 +176,18 @@ export class SvnClient {
     return await runSvn(args, this.execOptions());
   }
 
+  /**
+   * 执行 `svn diff` 并**按行分流解码**（v0.2.1）。
+   *
+   * 原生 Windows svn 的 diff 输出是混排：路径行本机代码页（GBK）、hunk 内容行文件原字节（UTF-8）。
+   * 先整份解码必然错一半（小 diff 错内容），所以这里拿原始字节，交给
+   * `decodeSvnDiffOutput()` 把结构行与内容行分开处理。
+   */
+  private async runDiff(args: string[]): Promise<string> {
+    const raw = await runSvnRaw(args, this.execOptions());
+    return decodeSvnDiffOutput(raw);
+  }
+
   /** svn 是否可用（能执行 --version 即视为可用） */
   async isAvailable(): Promise<boolean> {
     try {
@@ -271,10 +283,10 @@ export class SvnClient {
         output = await this.diffViaRepositoryUrl(filePath);
       } else {
         try {
-          output = await this.run(["diff", "--force", "-r", "PREV:COMMITTED", this.safePathArg(filePath)]);
+          output = await this.runDiff(["diff", "--force", "-r", "PREV:COMMITTED", this.safePathArg(filePath)]);
         } catch {
           try {
-            output = await this.run(["diff", "--force", "-r", "0:COMMITTED", this.safePathArg(filePath)]);
+            output = await this.runDiff(["diff", "--force", "-r", "0:COMMITTED", this.safePathArg(filePath)]);
           } catch {
             output = await this.diffViaRepositoryUrl(filePath);
           }
@@ -282,7 +294,7 @@ export class SvnClient {
       }
     } else {
       try {
-        output = await this.run(["diff", "--force", this.safePathArg(filePath)]);
+        output = await this.runDiff(["diff", "--force", this.safePathArg(filePath)]);
       } catch (cause) {
         // 未版本化/新增文件无法生成 svn diff → 降级为内容预览；
         // 但**不掩盖真因**：无 reader 时把原始错误一并带出（旧版会替换成「未配置 fileContentReader」）
@@ -718,7 +730,7 @@ export class SvnClient {
       .join("/");
     const fileUrl = `${workingCopyUrl}/${encodedPath}`;
 
-    return await this.run(["diff", "--force", "-r", `${previousRevision}:${committedRevision}`, `${fileUrl}@${pegRevision}`]);
+    return await this.runDiff(["diff", "--force", "-r", `${previousRevision}:${committedRevision}`, `${fileUrl}@${pegRevision}`]);
   }
 
   // ------------------------------------------------------------------

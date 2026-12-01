@@ -18,6 +18,7 @@ export type { SvnErrorKind, SvnErrorOptions, ClassifySvnErrorInput } from "./err
 
 export {
   decodeSvnOutput,
+  decodeSvnDiffOutput,
   isLosslessUtf8,
   countReplacementChars,
   countInvalidControlChars,
@@ -26,6 +27,7 @@ export type { SvnOutputEncoding, DecodeSvnOutputOptions } from "./encoding";
 
 export {
   execSvn,
+  runSvnRaw,
   getBinaryCandidates,
   resolveBinaryCandidates,
   clearBinaryCandidatesCache,

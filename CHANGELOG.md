@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-01
+
+### Fixed
+
+- **`diff` 的内容行不再被解成乱码（混排输出按行分流解码）**：原生 Windows svn（如 TortoiseSVN
+  自带的 `svn.exe`）的 `svn diff` 输出是两种编码混在一起——`Index:` / `---` / `+++` 这些
+  **路径行按本机代码页（中文 Windows 即 GBK）**打印，`@@` 之后的**文件内容行是文件原字节**
+  （UTF-8 仓库即 UTF-8）。0.2.0 把这整份输出交给一个解码器判一次编码，结果取决于
+  「替换符×10 与输出字节数」的比值：**小 diff 落到 GBK 分支，把用户要读的内容全解坏**
+  （`任务详情` → `浠诲姟璇︽儏`），大 diff 只是错在随后被 `parseDiffOutput()` 丢弃的 header 行、
+  所以看起来正常。这正是 2026-12-01 报障「变更比较视图中文乱码」的根因。
+  现新增 `decodeSvnDiffOutput()`：结构行（hunk 外的 header、`@@`、`\ No newline`）用 latin1
+  1:1 映射（不丢字节、ASCII 前缀照旧可识别），hunk 内容行逐行按「无损 UTF-8 → GBK」解。
+  `SvnClient.diff()` 与「上一版本对比」的仓库 URL 路径改为先取原始字节（`runSvnRaw()`）再分流解码。
+  `status` / `log` / `info` / 错误文本这类单族输出不受影响，行为不变。
+
+### Added
+
+- `decodeSvnDiffOutput()`（导出）：混排 `diff` 输出的按行分流解码，见上。
+- `runSvnRaw()`（执行层导出）与 `SvnExecResult.rawStdout` / `rawStderr`：需要自行解码的调用方
+  可以直接拿原始字节；`runSvn()` 行为不变（内部改为先取字节再整份解码）。
+
 ### Changed
 
 - 仓库发布入口 `scripts/release.ps1` 改为**薄转发**：通用的发布判据与流程（闸门、显式官方

@@ -137,3 +137,108 @@ export function decodeSvnOutput(
   // 两者都有损时仍优先 GBK（目标场景），保证结果可预测；latin1 不在兜底候选内
   return gbk;
 }
+
+/** 行分割用：`\n` 不会出现在 UTF-8 多字节序列内部，按行切安全 */
+const LF = 0x0a;
+/** `\ No newline at end of file` 的行首 */
+const BACKSLASH = 0x5c;
+
+/** 行是否以给定 ASCII 文本开头（按字节比较，不依赖解码） */
+function beginsWithAscii(line: Buffer, text: string): boolean {
+  if (line.length < text.length) {
+    return false;
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    if (line[i] !== text.charCodeAt(i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** hunk 内容行：整行按「无损 UTF-8 → GBK」解；同一族编码，不会被 header 带偏 */
+function decodeDiffContentLine(line: Buffer): string {
+  if (line.length === 0) {
+    return "";
+  }
+  try {
+    return UTF8_DECODER.decode(line);
+  } catch {
+    return iconv.decode(line, "gbk");
+  }
+}
+
+/**
+ * 解码 `svn diff` 的输出（按行的编码族分流，v0.2.1 新增）。
+ *
+ * 为什么不能复用 {@link decodeSvnOutput}：TortoiseSVN 这类**原生 Windows svn** 的 `diff` 输出是
+ * **混排**的——`Index:`／`---`／`+++` 这些程序自己生成的路径行按本机代码页（GBK）打印，而 `@@`
+ * 之后的文件内容行是**文件原字节**（UTF-8 仓库即 UTF-8）。整份判一次编码必然错一半，且错哪一半
+ * 取决于输出字节数与替换符的比例：小 diff 错内容（用户能看见），大 diff 错 header（随后被
+ * `parseDiffOutput()` 丢弃、看不见）。
+ *
+ * 分流规则：
+ * - **结构行**（hunk 之外的一切、`@@`、`Index:`、`\ No newline` 等）用 latin1 1:1 映射——不丢字节、
+ *   不产生替换符，且 ASCII 前缀保持原样，`parseDiffOutput()` 照常识别（header 行本就不进结果）；
+ * - **内容行**（hunk 内以 `+`／`-`／空格开头的行）按「无损 UTF-8 → GBK」逐行解。
+ *
+ * 说明：显式 `encoding` 不作用于本函数——内容行就是文件字节，按文件编码解才是对的；
+ * 结构行反正会被丢弃，latin1 只是为了不丢字节。
+ */
+export function decodeSvnDiffOutput(input: Buffer | string | undefined | null): string {
+  if (input === undefined || input === null) {
+    return "";
+  }
+  if (typeof input === "string") {
+    return input;
+  }
+  if (input.length === 0) {
+    return "";
+  }
+
+  const out: string[] = [];
+  let inHunk = false;
+  let start = 0;
+
+  const pushLine = (end: number): void => {
+    const line = input.subarray(start, end);
+    start = end + 1;
+
+    if (beginsWithAscii(line, "@@")) {
+      // 新 hunk 头：其后是内容行（多 hunk / 多文件都靠它切换）
+      inHunk = true;
+      out.push(line.toString("latin1"));
+      return;
+    }
+    if (beginsWithAscii(line, "Index: ")) {
+      // 多文件 diff 的下一个文件头
+      inHunk = false;
+      out.push(line.toString("latin1"));
+      return;
+    }
+    if (!inHunk) {
+      // hunk 之外：文件头（`===`／`---`／`+++`）、属性段、二进制提示等，一律不解码
+      out.push(line.toString("latin1"));
+      return;
+    }
+    if (line.length > 0 && line[0] === BACKSLASH) {
+      // `\ No newline at end of file`
+      out.push(line.toString("latin1"));
+      return;
+    }
+    out.push(decodeDiffContentLine(line));
+  };
+
+  for (let i = 0; i < input.length; i += 1) {
+    if (input[i] === LF) {
+      pushLine(i);
+    }
+  }
+  if (start < input.length) {
+    // 末尾无换行符的残行
+    pushLine(input.length);
+  }
+
+  return out.join("\n");
+}
+

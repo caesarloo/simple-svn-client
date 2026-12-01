@@ -26,6 +26,10 @@ export interface SvnExecResult {
   code: number;
   /** 失败时的诊断信息（Node 侧 message 或候选缺失说明）；成功时缺省 */
   error?: string;
+  /** stdout 原始字节（v0.2.1 新增；`diff` 这类混排输出需要按段自行解码） */
+  rawStdout?: Buffer;
+  /** stderr 原始字节（同上） */
+  rawStderr?: Buffer;
 }
 
 /** 可注入日志器（默认 null = 静默） */
@@ -200,7 +204,7 @@ async function execOnce(
   binary: string,
   args: string[],
   options: SvnExecOptions & { maxBufferBytes: number; timeoutMs: number }
-): Promise<{ stdout: string; stderr: string }> {
+): Promise<{ stdout: Buffer; stderr: Buffer }> {
   const { stdout, stderr } = (await execFileAsync(binary, args, {
     cwd: options.cwd,
     windowsHide: true,
@@ -209,10 +213,7 @@ async function execOnce(
     encoding: "buffer" as const,
     signal: options.signal,
   })) as { stdout: Buffer; stderr: Buffer };
-  return {
-    stdout: decodeSvnOutput(stdout, { encoding: options.encoding }),
-    stderr: decodeSvnOutput(stderr, { encoding: options.encoding }),
-  };
+  return { stdout, stderr };
 }
 
 function normalizeOptions(options: SvnExecOptions) {
@@ -236,8 +237,9 @@ export async function execSvnResult(args: string[], options: SvnExecOptions): Pr
     resolved.logger?.debug?.("[svn-client] 执行命令", { binary, args: safeArgs, cwd: resolved.cwd, encoding: resolved.encoding });
     try {
       const { stdout, stderr } = await execOnce(binary, args, resolved);
-      resolved.logger?.debug?.("[svn-client] 命令执行成功", { binary, args: safeArgs, stdoutLength: stdout.length });
-      return { stdout, stderr, code: 0 };
+      const text = decodeSvnOutput(stdout, { encoding: resolved.encoding });
+      resolved.logger?.debug?.("[svn-client] 命令执行成功", { binary, args: safeArgs, stdoutLength: text.length });
+      return { stdout: text, stderr: decodeSvnOutput(stderr, { encoding: resolved.encoding }), code: 0, rawStdout: stdout, rawStderr: stderr };
     } catch (error) {
       const err = error as RawExecError;
       if (err.code === "ENOENT") {
@@ -249,7 +251,14 @@ export async function execSvnResult(args: string[], options: SvnExecOptions): Pr
       const stdout = decodeSvnOutput(err.stdout, { encoding: resolved.encoding });
       const code = normalizeExitCode(err.code);
       resolved.logger?.error?.("[svn-client] 命令执行失败", { binary, args: safeArgs, code, stderr });
-      return { stdout, stderr, code, error: err.message ?? "SVN 命令执行失败" };
+      return {
+        stdout,
+        stderr,
+        code,
+        error: err.message ?? "SVN 命令执行失败",
+        ...(Buffer.isBuffer(err.stdout) ? { rawStdout: err.stdout } : {}),
+        ...(Buffer.isBuffer(err.stderr) ? { rawStderr: err.stderr } : {}),
+      };
     }
   }
 
@@ -257,9 +266,12 @@ export async function execSvnResult(args: string[], options: SvnExecOptions): Pr
 }
 
 /**
- * 执行 svn 命令并**在失败时抛 `SvnError`**（带 `kind` 分类），成功返回解码后的 stdout。
+ * 执行 svn 命令并返回 stdout **原始字节**（失败抛 `SvnError`，带 `kind` 分类）。
+ *
+ * v0.2.1 新增：`diff` 的输出是「程序生成的路径行用本机代码页、文件内容行用文件原字节」的混排，
+ * 必须先拿字节、再按行分流解码（见 `decodeSvnDiffOutput`）；先整份解码必然错一半。
  */
-export async function runSvn(args: string[], options: SvnExecOptions): Promise<string> {
+export async function runSvnRaw(args: string[], options: SvnExecOptions): Promise<Buffer> {
   const resolved = normalizeOptions(options);
   const binaries = await resolveBinaryCandidates(resolved.svnBinaryPath ?? "");
   const safeArgs = maskSensitiveArgs(args);
@@ -268,7 +280,7 @@ export async function runSvn(args: string[], options: SvnExecOptions): Promise<s
     resolved.logger?.debug?.("[svn-client] 执行命令", { binary, args: safeArgs, cwd: resolved.cwd, encoding: resolved.encoding });
     try {
       const { stdout } = await execOnce(binary, args, resolved);
-      resolved.logger?.debug?.("[svn-client] 命令执行成功", { binary, args: safeArgs, stdoutLength: stdout.length });
+      resolved.logger?.debug?.("[svn-client] 命令执行成功", { binary, args: safeArgs, stdoutBytes: stdout.length });
       return stdout;
     } catch (error) {
       const err = error as RawExecError;
@@ -291,6 +303,14 @@ export async function runSvn(args: string[], options: SvnExecOptions): Promise<s
   }
 
   throw new SvnError(buildBinaryNotFoundError(binaries, resolved.cwd), "", 127, { kind: "notFound" });
+}
+
+/**
+ * 执行 svn 命令并**在失败时抛 `SvnError`**（带 `kind` 分类），成功返回解码后的 stdout。
+ */
+export async function runSvn(args: string[], options: SvnExecOptions): Promise<string> {
+  const raw = await runSvnRaw(args, options);
+  return decodeSvnOutput(raw, { encoding: options.encoding });
 }
 
 /**
