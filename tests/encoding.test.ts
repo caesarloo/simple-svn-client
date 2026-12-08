@@ -83,3 +83,44 @@ describe("decodeSvnOutput（v0.2.0 解码策略）", () => {
     expect(countReplacementChars("abc")).toBe(0);
   });
 });
+
+/**
+ * v0.3.1 回归：**短输出**里的 GBK 中文文件名。
+ *
+ * 旧版按「替换符 × 10 ≤ 总字节数」判断坏字节占比，输出很短时 ASCII 会把比例稀释，
+ * 于是 GBK 的中文路径被当成 UTF-8 解成替换符。2026-12-08 用户报「更新反馈的中文文件名乱码」，
+ * 离线复现确认：`svn update` 只涉及 1 个文件时必然出现，3 个文件以上反而正常。
+ */
+describe("decodeSvnOutput 短输出（v0.3.1 修正高位字节基准）", () => {
+  const oneFileUpdate =
+    "Updating '.':\nU   工作周报/2026-12-08.md\nUpdated to revision 706.\n";
+  const threeFileUpdate =
+    "Updating '.':\nU   工作周报/2026-12-08.md\nA   工作周报/2026-12-09.md\n" +
+    "D   研发台账/2026-10-22_测试案例评审需发送评审邮件.md\nUpdated to revision 707.\n";
+
+  test("只有 1 个文件的小 update 输出：中文路径不再乱码", () => {
+    const buf = iconv.encode(oneFileUpdate, "gbk");
+    expect(buf.length).toBeLessThan(100); // 旧版正是在这个量级误判
+    expect(decodeSvnOutput(buf)).toBe(oneFileUpdate);
+  });
+
+  test("3 个文件、12 个文件的 update 输出同样正确（回归）", () => {
+    expect(decodeSvnOutput(iconv.encode(threeFileUpdate, "gbk"))).toBe(threeFileUpdate);
+    const many =
+      "Updating '.':\n" +
+      Array.from({ length: 12 }, (_, i) => `U   研发台账/2026-11-${String(i + 1).padStart(2, "0")}_测试案例评审.md`).join("\n") +
+      "\nUpdated to revision 708.\n";
+    expect(decodeSvnOutput(iconv.encode(many, "gbk"))).toBe(many);
+  });
+
+  test("提交反馈（Sending/Transmitting）里的中文文件名同样正确", () => {
+    const commitOutput =
+      "Sending        工作周报/2026-12-08.md\nTransmitting file data .\nCommitted revision 710.\n";
+    expect(decodeSvnOutput(iconv.encode(commitOutput, "gbk"))).toBe(commitOutput);
+  });
+
+  test("UTF-8 输出不受影响（无损 UTF-8 仍走第一档）", () => {
+    const utf8 = Buffer.from(oneFileUpdate, "utf8");
+    expect(decodeSvnOutput(utf8)).toBe(oneFileUpdate);
+  });
+});

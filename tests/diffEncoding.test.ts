@@ -63,9 +63,10 @@ describe("decodeSvnDiffOutput（v0.2.1 混排 diff 分流解码）", () => {
     expect(text).toContain("===================================================================");
   });
 
-  test("对照：同一份混排字节走旧的整份判码（decodeSvnOutput）会把内容解坏", () => {
+  test("对照：同一份混排字节走整份判码（decodeSvnOutput）会把内容解坏", () => {
     const mixed = buildDiff({ pathEncoding: "gbk", contentEncoding: "utf8" });
-    // 小 diff：替换符×10 大于输出字节数 → 落 GBK 分支，内容乱（这正是报障现象）
+    // 混排输出整份只能选一种编码：GBK header 解码干净 → 落 GBK 分支，UTF-8 的内容行被解坏
+    // （这正是 decodeSvnDiffOutput 存在的理由；v0.3.1 改的是「短输出」误判，不改变混排结论）
     expect(mixed.length).toBeLessThan(4096);
     const legacy = decodeSvnOutput(mixed);
     expect(legacy).not.toContain("测试案例评审需发送评审邮件（已补）");

@@ -114,12 +114,18 @@ export function decodeSvnOutput(
     return UTF8_DECODER.decode(input);
   }
 
-  // 2) 少数字节损坏的 UTF-8：宽松解码后若损坏字节占比很低（≤ 10%），
-  //    仍按 UTF-8 返回——保证偶发坏字节不会把整段中文拖成 GBK 乱码
-  //    （旧版此处会切到 latin1，把整段变成 `é¡...`）。
+  // 2) 少数字节损坏的 UTF-8：坏字节占比低时仍按 UTF-8 返回
+  //    （v0.3.1 修正基准：比例按**高位字节数**算，不再按总字节数）。
+  //
+  //    旧版用「替换符 × 10 ≤ 总字节数」，ASCII 会把比例稀释：`svn update` 只涉及
+  //    1 个文件时输出仅 66 字节（ASCII 占大头），6 个替换符 ×10 = 60 ≤ 66 就命中，
+  //    GBK 的中文路径被解成 `�����ܱ�`（2026-12-08 离线复现；3 个文件以上反而正常）。
+  //    改为对高位字节数（≥0x80）取比例：GBK 中文的替换符密度约 50%–75%，会被排除；
+  //    而「UTF-8 文本里个别坏字节」的替换符只占极少数，仍按 UTF-8 返回。
+  const highByteCount = countHighBytes(input);
   const utf8Loose = iconv.decode(input, "utf8");
   const utf8Bad = countReplacementChars(utf8Loose) + countInvalidControlChars(utf8Loose);
-  if (utf8Bad > 0 && utf8Bad * 10 <= input.length) {
+  if (utf8Bad > 0 && highByteCount > 0 && utf8Bad * 4 <= highByteCount) {
     return utf8Loose;
   }
 
@@ -136,6 +142,17 @@ export function decodeSvnOutput(
   }
   // 两者都有损时仍优先 GBK（目标场景），保证结果可预测；latin1 不在兜底候选内
   return gbk;
+}
+
+/** 高位字节数（≥0x80）：衡量「这份输出里有多少字节可能是多字节编码的一部分」 */
+function countHighBytes(buf: Buffer): number {
+  let count = 0;
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] >= 0x80) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /** 行分割用：`\n` 不会出现在 UTF-8 多字节序列内部，按行切安全 */
