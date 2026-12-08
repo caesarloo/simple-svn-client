@@ -6,10 +6,22 @@
  * `stderr` 仍是解码后的错误文本。
  */
 
-/** 失败种类：便于调用方分诊（超时 / 未安装 / 非工作副本 / 冲突 / 认证 / 输出超限 / 已取消） */
+/**
+ * 失败种类：便于调用方分诊（超时 / 未安装 / 非工作副本 / 路径找不到 / 未纳入版本控制 /
+ * 冲突 / 认证 / 输出超限 / 已取消）
+ *
+ * v0.3.0 新增 `pathNotFound` 与 `notVersioned`：
+ * - 旧版把 `E155010` 与 `not under version control` 一并归成 `notWorkingCopy`，
+ *   于是「中文路径传参损坏导致 svn 找不到该路径」会被报成「不是工作副本」，
+ *   把排查方向带偏（2026-12-08 vault-svn 报障的实际情况）；
+ * - `notVersioned` 是可自愈的一类（调用方 `svn add` 后重试即可），
+ *   与「路径真的不存在/无法寻址」必须分开，否则调用方无法决定是否重试。
+ */
 export type SvnErrorKind =
   | "notFound"
   | "notWorkingCopy"
+  | "pathNotFound"
+  | "notVersioned"
   | "conflict"
   | "auth"
   | "timeout"
@@ -40,7 +52,15 @@ export class SvnError extends Error {
 
 /** 各类失败的 stderr 判据（Apache Subversion 错误码为稳定契约） */
 const KIND_PATTERNS: Array<{ kind: SvnErrorKind; pattern: RegExp }> = [
-  { kind: "notWorkingCopy", pattern: /E155007|E155010|is not a working copy|不是工作副本/i },
+  // E155007 才是「不是工作副本」；E155010 是「该路径在工作副本里找不到」，两者不能混
+  { kind: "notWorkingCopy", pattern: /E155007|is not a working copy|不是工作副本/i },
+  // 寻址失败：路径没找到（含 Windows 客户端对非 ASCII 参数编码损坏的典型表现 W155010）
+  {
+    kind: "pathNotFound",
+    pattern: /E155010|W155010|E200009[^\r\n]*(?:Illegal target|targets don'?t exist|targets do not exist)/i,
+  },
+  // 未纳入版本控制：可自愈（add 后重试），与「路径不存在」分开
+  { kind: "notVersioned", pattern: /is not under version control|W200005|不在版本控制下/i },
   { kind: "conflict", pattern: /E155015|remains in conflict|E155027|conflict/i },
   { kind: "auth", pattern: /E170001|E215004|Authentication failed|authorization failed|认证失败/i },
 ];

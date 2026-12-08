@@ -2,6 +2,47 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+本版补的是「把非 ASCII 路径和提交信息**递给** svn」这一侧。0.2.x 把 Windows 安全做在了解码
+（svn 的输出 → JS 字符串）上，这一侧一直是空的，于是 2026-12-08 vault-svn 报障——在 Obsidian 里
+提交**新建**的中文路径 Markdown 必然失败——根因落在库里。
+
+### Added
+
+- **`add()` 的三个 Windows 中文环境开关**（全部可选，默认行为与 0.2.x 完全一致）：
+  - `parents`：`svn add --parents`，自动补加尚未纳入版本控制的父目录（新建文件夹 + 文件时必需）；
+  - `noAutoProps`：`svn add --no-auto-props`，跳过本机 `[auto-props]`（本机给 `*.md` 设了
+    `svn:eol-style`，与 svn 的二进制探测撞车时会中止 add）；
+  - `splitByDirectory`：按文件所在目录分组，每组以该目录为 cwd、只把**文件名**作为参数传给 svn。
+    cwd 走 CreateProcess 的 Unicode 字段、不经命令行编码转换，因此「中文目录 + ASCII 文件名」
+    这一类能绕开 `W155010 not found`。
+- **`removeProperties(paths, names)`**：逐属性 `svn propdel`，属性不存在时静默跳过。用于清掉 svn
+  内容探测写入的 `svn:mime-type=application/octet-stream` 与 `svn:executable` —— 留着会让文件在
+  版本库里按二进制处理，`svn diff` 看不到差异、冲突也合不了。
+- **`isAddressingFailure(stderr)`**（导出）：判断失败是否属于「该 svn 客户端无法寻址该路径」
+  （`W155010` / `E155010` / `E200009` 的 target 不存在或非法）。
+- **候选回退**：`WIN32_BINARY_CANDIDATES` 收录 Cygwin 版 `svn.exe`，并且执行层遇到寻址类失败时
+  会**继续尝试下一个候选**（此前只有 `ENOENT` 才换候选）——原生客户端坏了能自动换到可用的那个，
+  全部候选都失败时抛出的仍是 svn 的真实报错。
+- **`SvnErrorKind` 新增 `pathNotFound` 与 `notVersioned`**：旧版把 `E155010` 与
+  `not under version control` 都归进 `notWorkingCopy`，于是「中文路径寻址失败」会被报成
+  「不是工作副本」，把排查方向带偏。`notVersioned` 是可自愈的一类（add 后重试），必须与
+  「路径真的不存在」分开。
+
+### Changed
+
+- README 收窄表述：原先写「中文路径、提交信息与报错文本都不会被改写」，实际覆盖的是**输出解码**；
+  现在明确写出输入侧的两道限制与对应开关。
+
+### Verified
+
+- `typecheck` 通过；**140 个用例**通过（新增 15 个，覆盖错误分类、三个 add 开关、属性清理与
+  候选回退）。
+- 未在本机端到端复验（本机没有 svn 客户端，用例全部基于 mock 的 `execFile`）。需要在装有
+  TortoiseSVN/Cygwin svn 的机器上确认：`splitByDirectory` 对「中文目录 + ASCII 文件名」是否真能
+  入库、`noAutoProps + removeProperties` 是否得到无属性入库、Cygwin 候选回退是否按预期命中。
+
 ## [0.2.1] - 2026-12-01
 
 ### Fixed

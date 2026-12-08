@@ -16,6 +16,8 @@
  * 写操作失败抛错、`commit` 返回 string、`autoAdd` 重试、`diff()` 第三参数取值不变；
  * 新增能力一律以「可选选项 / 新增方法 / 新增字段」形式出现。
  */
+import { join as joinPath } from "node:path";
+
 import { decodeSvnDiffOutput, decodeSvnOutput, type SvnOutputEncoding } from "./encoding";
 import { SvnError } from "./errors";
 import { DEFAULT_MAX_BUFFER_BYTES, runSvn, runSvnRaw, type SvnExecOptions, type SvnLogger } from "./exec";
@@ -96,6 +98,35 @@ export interface ResolveOptions {
    * 注意：`working` 只是把冲突标记留在文件里并清除冲突状态位，**不是**「自动解决」。
    */
   accept?: SvnResolveAccept;
+}
+
+/** add 选项（v0.3.0 新增） */
+export interface AddOptions {
+  /** 自动补加尚未纳入版本控制的父目录（`svn add --parents`）。默认 false */
+  parents?: boolean;
+  /**
+   * 不套用本机 `[auto-props]` 配置（`svn add --no-auto-props`）。默认 false。
+   *
+   * 用途：本机 auto-props 给 `*.md` 设了 `svn:eol-style`，而 svn 自己的二进制探测又把
+   * 中文内容判成 binary 时，add 会中止并报
+   * `E200009: Can't set 'svn:eol-style': file … has binary mime type property`。
+   * 加这个开关可先跳过 auto-props 完成入库，再用 `removeProperties()` 清掉 svn 按内容
+   * 探测写入的 `svn:mime-type` / `svn:executable`。
+   *
+   * 注意：`--no-auto-props` 只挡本机配置里的规则，挡不住 svn 的内容探测本身，所以
+   * **必须配合 `removeProperties()`** 才能得到一份干净的纯文本入库。
+   */
+  noAutoProps?: boolean;
+  /**
+   * 按文件所在目录分组执行：每组以该目录为 cwd、只把**文件名**作为参数传给 svn。默认 false。
+   *
+   * 用途：Windows 上的 svn 客户端（1.14 及更早）按本地代码页解析命令行参数，含中文的
+   * 路径参数会被破坏，svn 报 `W155010 not found`。cwd 走的是 CreateProcess 的 Unicode
+   * 字段，不经参数编码转换，因此「中文目录 + ASCII 文件名」这一类可以绕过。
+   *
+   * 边界：文件名本身含非 ASCII 时仍可能失败（需要 Cygwin svn，或改用 `--targets` 通道）。
+   */
+  splitByDirectory?: boolean;
 }
 
 /** commit 选项 */
@@ -356,13 +387,91 @@ export class SvnClient {
     return parseLogXml(xml);
   }
 
-  async add(paths: string[]): Promise<string> {
+  /**
+   * `svn add`。
+   *
+   * 默认行为与旧版一致（不加 `--force`、不传额外开关）；v0.3.0 起可用 `options` 打开
+   * 三个针对 Windows 中文环境的开关，见 {@link AddOptions}。
+   */
+  async add(paths: string[], options: AddOptions = {}): Promise<string> {
     if (!paths.length) {
       return "";
     }
     this.validatePaths(paths);
+    const flags = [
+      ...(options.parents ? ["--parents"] : []),
+      ...(options.noAutoProps ? ["--no-auto-props"] : []),
+    ];
+    if (options.splitByDirectory) {
+      return await this.addByDirectory(paths, flags);
+    }
     // 注意：不使用 --force（旧版会把 ignored 文件一并加入；需要时由调用方显式处理）
-    return await this.run(this.withNonInteractive(["add", ...this.safePathArgs(paths)]));
+    return await this.run(this.withNonInteractive(["add", ...flags, ...this.safePathArgs(paths)]));
+  }
+
+  /**
+   * `add()` 的分目录分支：cwd 切到文件所在目录，参数只传文件名。
+   *
+   * 为什么有效：svn 的**路径参数**在 Windows 上会经「UTF-16 → 本地代码页 → UTF-8」的
+   * 转换（1.14 及更早的已知缺陷），中文会损坏；而 **cwd** 是 CreateProcess 的 Unicode
+   * 字段，不经这层转换。因此把中文留在 cwd 里、参数只留 ASCII 文件名，就能绕开
+   * `W155010 not found`（2026-12-08 在 vault-svn 场景实测：中文目录 + ASCII 文件名可行）。
+   */
+  private async addByDirectory(paths: string[], flags: string[]): Promise<string> {
+    const groups = new Map<string, string[]>();
+    for (const path of paths) {
+      const normalized = path.replace(/\\/g, "/");
+      const splitIndex = normalized.lastIndexOf("/");
+      const directory = splitIndex >= 0 ? normalized.slice(0, splitIndex) : "";
+      const baseName = splitIndex >= 0 ? normalized.slice(splitIndex + 1) : normalized;
+      if (!baseName) {
+        continue;
+      }
+      const existing = groups.get(directory);
+      if (existing) {
+        existing.push(baseName);
+      } else {
+        groups.set(directory, [baseName]);
+      }
+    }
+
+    const outputs: string[] = [];
+    for (const [directory, baseNames] of groups) {
+      const cwd = directory ? joinPath(this.workingCopyPath, ...directory.split("/")) : this.workingCopyPath;
+      outputs.push(await this.runIn(cwd, this.withNonInteractive(["add", ...flags, ...this.safePathArgs(baseNames)])));
+    }
+    return outputs.join("\n");
+  }
+
+  /**
+   * `svn propdel`：删除指定属性（v0.3.0 新增）。
+   *
+   * 用途：svn 的 `add`/`import` 自带二进制探测，中文文本容易被判成 binary 并写入
+   * `svn:mime-type=application/octet-stream`（有时还有 `svn:executable`）。这两个属性
+   * 留着会让该文件在版本库里按二进制处理——`svn diff` 看不到差异、冲突也合不了。
+   * 属性本来不存在时静默跳过（与目标状态一致，不算失败）。
+   */
+  async removeProperties(paths: string[], propertyNames: string[]): Promise<void> {
+    if (!paths.length || !propertyNames.length) {
+      return;
+    }
+    this.validatePaths(paths);
+    for (const name of propertyNames) {
+      // 属性名进命令行参数：首字符不能是 `-`（否则会被 svn 当成选项），其余只允许属性名允许的字符
+      if (!/^[A-Za-z0-9_][A-Za-z0-9._:-]*$/.test(name)) {
+        throw new Error(`属性名非法：${name}`);
+      }
+      try {
+        await this.run(this.withNonInteractive(["propdel", name, ...this.safePathArgs(paths)]));
+      } catch {
+        // 属性不存在（svn 仍可能返回非 0）→ 与目标一致，忽略
+      }
+    }
+  }
+
+  /** 以指定目录为 cwd 执行命令（v0.3.0 新增，供分目录策略使用） */
+  private async runIn(cwd: string, args: string[]): Promise<string> {
+    return await runSvn(args, { ...this.execOptions(), cwd });
   }
 
   async delete(paths: string[]): Promise<string> {

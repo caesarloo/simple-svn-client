@@ -7,6 +7,7 @@
 export { SvnClient, isSvnWorkingCopy, runSync } from "./svnClient";
 export type {
   SvnClientOptions,
+  AddOptions,
   CommitOptions,
   ResolveOptions,
   SvnResolveAccept,
@@ -28,6 +29,7 @@ export type { SvnOutputEncoding, DecodeSvnOutputOptions } from "./encoding";
 export {
   execSvn,
   runSvnRaw,
+  isAddressingFailure,
   getBinaryCandidates,
   resolveBinaryCandidates,
   clearBinaryCandidatesCache,

@@ -1,6 +1,6 @@
 {
   "name": "@caesarloo/simple-svn-client",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "SVN CLI wrapper for Node.js — Windows-safe decoding, typed parsing of status/update/diff/log, conflict guards, no fs dependency",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

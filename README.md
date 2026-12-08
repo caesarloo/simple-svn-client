@@ -16,7 +16,12 @@ in any Node.js project.
 - Wraps the system `svn` executable (no bundled binary), with automatic discovery of common install
   locations and a cached candidate list.
 - Decodes Windows output safely: lossless UTF-8 first, GBK fallback, explicit override when needed —
-  Chinese file paths, commit messages and error text survive round-trips.
+  Chinese paths, commit messages and error text in **svn's output** survive intact.
+- Works around the two independent Windows limits that hit when **passing** non-ASCII paths *to* svn
+  (see "Windows and non-ASCII paths"): `add(paths, { splitByDirectory })` groups calls by directory,
+  `noAutoProps` skips local auto-props, and `removeProperties()` strips the binary properties svn's
+  content probe adds. Native Windows clients (1.14 and older) still cannot take non-ASCII path
+  arguments reliably — a Cygwin build is now part of the binary candidates.
 - Parses `status` / `update` / `diff` / `log` output into typed structures, including the update
   columns most wrappers drop: property updates, tree conflicts, and `C`/`G`/`R`/`E` statuses.
 - Handles `diff`'s **mixed-encoding** output: a native Windows `svn` prints the `Index:` / `---` /
@@ -69,7 +74,8 @@ await client.commit(paths, "message", { autoAdd: true, assertNoConflicts: true }
 ```
 
 Common operations: `status`, `update`, `diff`, `diffSummarize`, `log`, `logRange`, `cat`, `add`,
-`delete`, `revert`, `resolve`, `commit`, `diffFrontmatterFields`, `collectChanges`, `runSync`.
+`removeProperties`, `delete`, `revert`, `resolve`, `commit`, `diffFrontmatterFields`, `collectChanges`,
+`runSync`.
 
 ### Configuration
 
@@ -90,12 +96,34 @@ vaults.
 | `legacyStatusMapping` | `false` | Restores the 0.1.x status mapping (`external` → `added`, dropping rare statuses) |
 | `assertNoConflictsOnCommit` | `false` | Check conflicts before every `commit` |
 
+### Windows and non-ASCII paths
+
+Two **independent** failure modes, with different fixes:
+
+1. **Path arguments.** Native `svn.exe` (1.14 and older) converts the command line through the local
+   code page, so non-ASCII paths can be mangled (`svn: warning: W155010: The node … was not found`).
+   `cwd` is passed as UTF-16 and is *not* affected, so `add(paths, { splitByDirectory: true })` runs
+   one `svn add` per directory and passes only file names. File names that are themselves non-ASCII
+   still need a Cygwin `svn` (now auto-discovered) or a `--targets` file.
+2. **Binary misdetection.** svn's own binary heuristic (in `svn add` / `import`) treats text with many
+   `0x80–0x9F` bytes as binary and sets `svn:mime-type=application/octet-stream`; if local
+   `[auto-props]` also sets `svn:eol-style`, the add aborts with
+   `E200009: Can't set 'svn:eol-style' … has binary mime type property`. Use
+   `add(paths, { noAutoProps: true })` first, then
+   `removeProperties(paths, ["svn:mime-type", "svn:executable"])`.
+
+Both fixes are opt-in; the defaults keep 0.2.x behavior. A finding that adds nothing on add still
+matters at commit time: a file stored with `svn:mime-type=application/octet-stream` cannot be
+diffed or merged as text.
+
 ### Error handling
 
 Write operations throw; read helpers (`cat`, `getRevision`, `getWorkingCopyRoot`, `isWorkingCopy`,
 `isAvailable`) return `null`/`false`. `execSvn` never throws — check the returned `code`
 (`127` = executable missing). Every thrown `SvnError` carries `stderr`, `code` and `kind`
-(`notFound` \| `notWorkingCopy` \| `conflict` \| `auth` \| `timeout` \| `outputLimit` \| `aborted` \| `unknown`).
+(`notFound` \| `notWorkingCopy` \| `pathNotFound` \| `notVersioned` \| `conflict` \| `auth` \| `timeout` \| `outputLimit` \| `aborted` \| `unknown`).
+`pathNotFound` covers a missing target **and** the case where the svn client could not address a
+non-ASCII path; `notVersioned` is the self-healable one (add, then retry).
 
 ### Boundaries
 
@@ -123,7 +151,11 @@ Obsidian 插件共用，也可用于任意 Node.js 项目。
 
 - 封装系统 `svn` 可执行文件（不打包二进制），自动探测常见安装位置并缓存候选列表。
 - 安全解码 Windows 输出：无损 UTF-8 优先、GBK 回退、必要时可显式指定 —— 中文路径、提交信息与
-  报错文本都不会被改写。
+  报错文本在 **svn 的输出里** 不会被改写。
+- 规避「把非 ASCII 路径**传给** svn」时才出现的两道 Windows 限制（见「Windows 与非 ASCII 路径」）：
+  `add(paths, { splitByDirectory })` 按目录分组调用、`noAutoProps` 跳过本机 auto-props、
+  `removeProperties()` 清掉 svn 内容探测写入的二进制属性。1.14 及更早的原生 Windows 客户端仍不能
+  可靠接收非 ASCII 路径参数 —— 候选列表现已收录 Cygwin 版 svn。
 - 把 `status` / `update` / `diff` / `log` 的输出解析成类型化结构，并覆盖多数封装会丢掉的 update
   状态列：属性更新、树冲突，以及 `C`/`G`/`R`/`E` 等状态。
 - 单独处理 `diff` 的**混排编码**：原生 Windows 的 `svn` 把 `Index:` / `---` / `+++` 路径头按本机
@@ -173,8 +205,9 @@ await client.assertNoConflicts(paths);            // 抛 SvnError(kind: "conflic
 await client.commit(paths, "提交备注", { autoAdd: true, assertNoConflicts: true });
 ```
 
-常用操作：`status`、`update`、`diff`、`diffSummarize`、`log`、`logRange`、`cat`、`add`、`delete`、
-`revert`、`resolve`、`commit`、`diffFrontmatterFields`、`collectChanges`、`runSync`。
+常用操作：`status`、`update`、`diff`、`diffSummarize`、`log`、`logRange`、`cat`、`add`、
+`removeProperties`、`delete`、`revert`、`resolve`、`commit`、`diffFrontmatterFields`、`collectChanges`、
+`runSync`。
 
 ### 配置
 
@@ -194,12 +227,33 @@ await client.commit(paths, "提交备注", { autoAdd: true, assertNoConflicts: t
 | `legacyStatusMapping` | `false` | 恢复 0.1.x 的状态映射（`external` → `added`，丢弃冷门状态） |
 | `assertNoConflictsOnCommit` | `false` | 每次 `commit` 前自动检查冲突 |
 
+### Windows 与非 ASCII 路径
+
+这是**两道互相独立**的失败，修法不同：
+
+1. **路径参数**。原生 `svn.exe`（1.14 及更早）会按本地代码页转换命令行，非 ASCII 路径因此可能
+   被破坏（`svn: warning: W155010: The node … was not found`）。`cwd` 走的是 UTF-16，不受影响，
+   所以 `add(paths, { splitByDirectory: true })` 按目录各跑一次 `svn add`、只传文件名。文件名
+   本身含非 ASCII 时仍需 Cygwin 版 `svn`（已进候选列表）或改用 `--targets` 文件。
+2. **二进制误判**。svn 自带的二进制探测（在 `svn add` / `import` 里）会把含较多 `0x80–0x9F` 字节
+   的文本判成 binary，并写入 `svn:mime-type=application/octet-stream`；若本机 `[auto-props]` 又设了
+   `svn:eol-style`，add 直接中止：
+   `E200009: Can't set 'svn:eol-style' … has binary mime type property`。做法是先
+   `add(paths, { noAutoProps: true })`，再
+   `removeProperties(paths, ["svn:mime-type", "svn:executable"])`。
+
+两个修法都是可选开关，默认行为与 0.2.x 一致。另外要注意：以
+`svn:mime-type=application/octet-stream` 入库的文件，**提交时不会报错，但之后就看不 diff、合不了
+冲突** —— 这一项必须在入库那一步处理掉。
+
 ### 错误处理
 
 写操作抛错；读取类方法（`cat`、`getRevision`、`getWorkingCopyRoot`、`isWorkingCopy`、`isAvailable`）
 返回 `null`/`false`。`execSvn` 从不抛错 —— 检查返回的 `code`（`127` = 可执行文件缺失）。
 抛出的 `SvnError` 带 `stderr`、`code` 与 `kind`
-（`notFound` \| `notWorkingCopy` \| `conflict` \| `auth` \| `timeout` \| `outputLimit` \| `aborted` \| `unknown`）。
+（`notFound` \| `notWorkingCopy` \| `pathNotFound` \| `notVersioned` \| `conflict` \| `auth` \| `timeout` \| `outputLimit` \| `aborted` \| `unknown`）。
+其中 `pathNotFound` 既表示「目标不存在」，也表示「该 svn 客户端无法寻址这个非 ASCII 路径」；
+`notVersioned` 是**可自愈**的一类（add 后重试即可），两者必须分开判断。
 
 ### 边界（明确不做）
 

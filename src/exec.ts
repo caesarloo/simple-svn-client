@@ -62,7 +62,25 @@ const WIN32_BINARY_CANDIDATES = [
   "C:/Program Files/VisualSVN Server/bin/svn.exe",
   "C:/Program Files (x86)/SlikSvn/bin/svn.exe",
   "C:/Program Files (x86)/CollabNet Subversion Client/svn.exe",
+  // v0.3.0：Cygwin 版 svn 用 UTF-8 处理命令行参数，是「原生 Windows svn 无法寻址非 ASCII 路径」
+  // 这类故障的兜底候选（2026-12-08 实测：TortoiseSVN 1.14.2 add 中文路径报 W155010，
+  // 换 Cygwin 1.14.2 即可寻址）。排在原生客户端之后，只在前面都失败时才用。
+  "C:/cygwin64/bin/svn.exe",
+  "C:/cygwin/bin/svn.exe",
 ];
+
+/**
+ * 失败是否属于「该 svn 客户端无法寻址该路径」（v0.3.0 新增）。
+ *
+ * 与 `ENOENT`（可执行文件不存在）不同，这类失败说明**换一个 svn 客户端可能就成功**，
+ * 所以执行层会继续尝试下一个候选，而不是立刻把错误交给调用方。
+ * 判据沿用 Subversion 的稳定错误码，不猜文本语义：
+ * - `W155010`/`E155010`：路径没找到（Windows 客户端对非 ASCII 参数编码损坏时的典型表现）；
+ * - `E200009` 且原因是 target 不存在/非法：批量目标里有无法寻址的项。
+ */
+export function isAddressingFailure(stderr: string): boolean {
+  return /E155010|W155010|E200009[^\r\n]*(?:Illegal target|targets don'?t exist|targets do not exist)/i.test(stderr);
+}
 
 /** 候选顺序：配置路径 → 裸名 svn → 常见安装路径（PATH 发现结果追加在后） */
 export function getBinaryCandidates(configured = ""): string[] {
@@ -233,7 +251,8 @@ export async function execSvnResult(args: string[], options: SvnExecOptions): Pr
   const safeArgs = maskSensitiveArgs(args);
   let lastFailure: SvnExecResult | null = null;
 
-  for (const binary of binaries) {
+  for (let index = 0; index < binaries.length; index += 1) {
+    const binary = binaries[index];
     resolved.logger?.debug?.("[svn-client] 执行命令", { binary, args: safeArgs, cwd: resolved.cwd, encoding: resolved.encoding });
     try {
       const { stdout, stderr } = await execOnce(binary, args, resolved);
@@ -250,8 +269,7 @@ export async function execSvnResult(args: string[], options: SvnExecOptions): Pr
       const stderr = decodeSvnOutput(err.stderr, { encoding: resolved.encoding });
       const stdout = decodeSvnOutput(err.stdout, { encoding: resolved.encoding });
       const code = normalizeExitCode(err.code);
-      resolved.logger?.error?.("[svn-client] 命令执行失败", { binary, args: safeArgs, code, stderr });
-      return {
+      const failure: SvnExecResult = {
         stdout,
         stderr,
         code,
@@ -259,6 +277,17 @@ export async function execSvnResult(args: string[], options: SvnExecOptions): Pr
         ...(Buffer.isBuffer(err.stdout) ? { rawStdout: err.stdout } : {}),
         ...(Buffer.isBuffer(err.stderr) ? { rawStderr: err.stderr } : {}),
       };
+      lastFailure = failure;
+      // v0.3.0：该客户端无法寻址该路径（如原生 Windows svn 对非 ASCII 参数）→ 换下一个候选再试
+      if (index < binaries.length - 1 && isAddressingFailure(stderr)) {
+        resolved.logger?.warn?.("[svn-client] 该 svn 客户端无法寻址该路径，尝试下一个候选", {
+          binary,
+          stderr: stderr.slice(0, 300),
+        });
+        continue;
+      }
+      resolved.logger?.error?.("[svn-client] 命令执行失败", { binary, args: safeArgs, code, stderr });
+      return failure;
     }
   }
 
@@ -276,7 +305,9 @@ export async function runSvnRaw(args: string[], options: SvnExecOptions): Promis
   const binaries = await resolveBinaryCandidates(resolved.svnBinaryPath ?? "");
   const safeArgs = maskSensitiveArgs(args);
 
-  for (const binary of binaries) {
+  let lastError: SvnError | null = null;
+  for (let index = 0; index < binaries.length; index += 1) {
+    const binary = binaries[index];
     resolved.logger?.debug?.("[svn-client] 执行命令", { binary, args: safeArgs, cwd: resolved.cwd, encoding: resolved.encoding });
     try {
       const { stdout } = await execOnce(binary, args, resolved);
@@ -297,11 +328,25 @@ export async function runSvnRaw(args: string[], options: SvnExecOptions): Promis
         maxBufferBytes: resolved.maxBufferBytes,
         binary,
       });
+      const svnError = new SvnError(message, stderr.trim(), normalizeExitCode(err.code), { kind, cause: err });
+      lastError = svnError;
+      // v0.3.0：该客户端无法寻址该路径 → 换下一个候选再试（换客户端可能就成功）
+      if (index < binaries.length - 1 && isAddressingFailure(stderr)) {
+        resolved.logger?.warn?.("[svn-client] 该 svn 客户端无法寻址该路径，尝试下一个候选", {
+          binary,
+          kind,
+          stderr: stderr.slice(0, 300),
+        });
+        continue;
+      }
       resolved.logger?.error?.("[svn-client] 命令执行失败", { binary, args: safeArgs, kind, code: normalizeExitCode(err.code), stderr });
-      throw new SvnError(message, stderr.trim(), normalizeExitCode(err.code), { kind, cause: err });
+      throw svnError;
     }
   }
 
+  if (lastError) {
+    throw lastError;
+  }
   throw new SvnError(buildBinaryNotFoundError(binaries, resolved.cwd), "", 127, { kind: "notFound" });
 }
 
