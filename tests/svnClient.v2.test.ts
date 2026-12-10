@@ -7,7 +7,7 @@
  * - collectChanges 不再吞掉点文件（.obsidian/app.json）、目录项不再产生伪条目
  * - 冲突守卫 API（status 状态位 + 文件内容标记双保险）
  * - @ 路径 peg revision 转义、shell 元字符不再误伤
- * - 候选探测缓存、PATH 发现、错误分类（超时/输出超限）、日志注入、无 AbortSignal 依赖
+ * - 单一 svn（v0.3.2 起不再探测 PATH、不换客户端）、错误分类（超时/输出超限）、日志注入、无 AbortSignal 依赖
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -459,45 +459,34 @@ describe("执行层：错误分类、候选缓存、PATH 发现、日志注入",
     expect(result.error).toBeTruthy();
   });
 
-  test("候选解析按配置缓存：多次命令只 spawn 一次 where", async () => {
-    let whereCalls = 0;
+  test("候选解析不再 spawn where/which：只返回配置的那一个 svn", async () => {
+    clearBinaryCandidatesCache();
+    let probeCalls = 0;
     mockExecFile.mockImplementation((bin: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: Buffer, stderr: Buffer) => void) => {
       if (bin === "where" || bin === "which") {
-        whereCalls += 1;
-        cb(null, Buffer.from(""), Buffer.from(""));
-        return;
+        probeCalls += 1;
       }
       cb(null, Buffer.from("svn, version 1.14.2"), Buffer.from(""));
     });
-    const client = new SvnClient("c:/work");
+    const client = new SvnClient("c:/work", { svnBinaryPath: "C:/Tools/svn.exe" });
     await client.ensureAvailable();
     await client.getRevision();
     await client.isWorkingCopy();
-    expect(whereCalls).toBe(1);
+    expect(probeCalls).toBe(0);
   });
 
-  test("PATH 发现：where 返回字符串（真实契约）时结果进入候选（旧测试传 Buffer 掩盖了该路径）", async () => {
+  test("未配置 svnBinaryPath：Windows 只用 TortoiseSVN 固定路径，其他平台用 PATH 的 svn", async () => {
+    clearBinaryCandidatesCache();
+    const expected = process.platform === "win32" ? "C:/Program Files/TortoiseSVN/bin/svn.exe" : "svn";
     const tried: string[] = [];
-    mockExecFile.mockImplementation((bin: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: Buffer | string, stderr: Buffer | string) => void) => {
-      if (bin === "where") {
-        cb(null, "C:\\Tools\\svn.exe\n", "");
-        return;
-      }
-      if (bin === "which") {
-        cb(null, "/usr/bin/svn\n", "");
-        return;
-      }
+    mockExecFile.mockImplementation((bin: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: Buffer, stderr: Buffer) => void) => {
       tried.push(bin);
-      if (bin === "C:\\Tools\\svn.exe") {
-        cb(null, Buffer.from("svn, version 1.14.2"), Buffer.from(""));
-        return;
-      }
-      const err = new Error(`spawn ${bin} ENOENT`) as Error & { code?: string };
-      err.code = "ENOENT";
-      cb(err, Buffer.from(""), Buffer.from(""));
+      cb(null, Buffer.from("svn, version 1.14.2"), Buffer.from(""));
     });
     await expect(new SvnClient("c:/work").ensureAvailable()).resolves.toBeUndefined();
-    expect(tried).toContain("C:\\Tools\\svn.exe");
+    expect(tried).toEqual([expected]);
+    expect(tried).not.toContain("where");
+    expect(tried).not.toContain("which");
   });
 
   test("默认静默：不写 console；注入 logger 时收到 debug 与 error", async () => {

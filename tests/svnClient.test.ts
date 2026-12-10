@@ -129,7 +129,8 @@ describe("execSvn（svnClient.ts 底层）", () => {
     const r = await execSvn(["info"], "c:/work");
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("Revision: 5");
-    expect(mockExecFile).toHaveBeenCalledWith("svn", ["info"], expect.objectContaining({ cwd: "c:/work" }), expect.any(Function));
+    const expectedBin = process.platform === "win32" ? "C:/Program Files/TortoiseSVN/bin/svn.exe" : "svn";
+    expect(mockExecFile).toHaveBeenCalledWith(expectedBin, ["info"], expect.objectContaining({ cwd: "c:/work" }), expect.any(Function));
   });
 
   test("失败时返回非 0 code 与 stderr（不抛错）", async () => {
@@ -665,7 +666,7 @@ describe("v0.1.1：fileContentReader 与 ENOENT 回退", () => {
     await expect(client.diff("新增.md")).rejects.toThrow("读取文件内容失败");
   });
 
-  test("二进制候选：首个候选 ENOENT 时回退尝试下一候选并成功", async () => {
+  test("配置路径 ENOENT：直接报未找到，不再尝试其他 svn", async () => {
     let execCalls = 0;
     mockExecFile.mockImplementation((bin: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: Buffer, stderr: Buffer) => void) => {
       if (bin === "where" || bin === "which") {
@@ -673,17 +674,13 @@ describe("v0.1.1：fileContentReader 与 ENOENT 回退", () => {
         return;
       }
       execCalls += 1;
-      if (execCalls === 1) {
-        const err = new Error(`spawn ${bin} ENOENT`) as Error & { code?: string };
-        err.code = "ENOENT";
-        cb(err, Buffer.from(""), Buffer.from(""));
-        return;
-      }
-      cb(null, Buffer.from("svn, version 1.14.2"), Buffer.from(""));
+      const err = new Error(`spawn ${bin} ENOENT`) as Error & { code?: string };
+      err.code = "ENOENT";
+      cb(err, Buffer.from(""), Buffer.from(""));
     });
     const client = new SvnClient("c:/work", { svnBinaryPath: "C:/first/svn.exe" });
-    await expect(client.ensureAvailable()).resolves.toBeUndefined();
-    expect(execCalls).toBe(2); // 候选1 ENOENT → 候选2 成功，不再继续
+    await expect(client.ensureAvailable()).rejects.toThrow(/未找到/);
+    expect(execCalls).toBe(1); // 只有一个 svn，不再换候选
   });
 
   test("全部候选 ENOENT：错误消息包含候选与 cwd 诊断提示", async () => {

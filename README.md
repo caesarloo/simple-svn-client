@@ -13,15 +13,16 @@ in any Node.js project.
 
 ### What it does
 
-- Wraps the system `svn` executable (no bundled binary), with automatic discovery of common install
-  locations and a cached candidate list.
+- Wraps the system `svn` executable (no bundled binary) and uses exactly one client: on Windows
+  TortoiseSVN's `svn.exe` (override with `svnBinaryPath`), elsewhere `svn` on `PATH`. It never falls
+  back to another svn client.
 - Decodes Windows output safely: lossless UTF-8 first, GBK fallback, explicit override when needed —
   Chinese paths, commit messages and error text in **svn's output** survive intact.
 - Works around the two independent Windows limits that hit when **passing** non-ASCII paths *to* svn
   (see "Windows and non-ASCII paths"): `add(paths, { splitByDirectory })` groups calls by directory,
   `noAutoProps` skips local auto-props, and `removeProperties()` strips the binary properties svn's
   content probe adds. Native Windows clients (1.14 and older) still cannot take non-ASCII path
-  arguments reliably — a Cygwin build is now part of the binary candidates.
+  arguments reliably; this is an accepted limit — the package does not switch to another svn client.
 - Parses `status` / `update` / `diff` / `log` output into typed structures, including the update
   columns most wrappers drop: property updates, tree conflicts, and `C`/`G`/`R`/`E` statuses.
 - Handles `diff`'s **mixed-encoding** output: a native Windows `svn` prints the `Index:` / `---` /
@@ -38,9 +39,10 @@ in any Node.js project.
 npm install @caesarloo/simple-svn-client
 ```
 
-The `svn` command line client must be installed and on `PATH` (or pointed to via `svnBinaryPath`).
-On Windows, TortoiseSVN works if "command line client tools" is selected during installation;
-SlikSvn or VisualSVN Server binaries work too.
+The `svn` command line client must be installed. On Windows this package uses **only** TortoiseSVN's
+bundled client (`C:\Program Files\TortoiseSVN\bin\svn.exe`), so select "command line client tools"
+during installation; if it lives elsewhere, point `svnBinaryPath` at it. Other platforms use `svn` on
+`PATH`.
 
 Verify:
 
@@ -84,12 +86,12 @@ vaults.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `svnBinaryPath` | `""` | Explicit `svn` path; empty means auto-discovery (configured path → bare `svn` → common install paths → `PATH`) |
+| `svnBinaryPath` | `""` | Explicit `svn` path; empty means Windows: TortoiseSVN's default path, other platforms: `svn` on `PATH`. Only one client is ever used |
 | `enableDebugLog` | `false` | Use `console` as the logger |
 | `logger` | `null` | Injectable logger (`debug`/`warn`/`error`); `null` keeps the client silent |
 | `timeoutMs` | `60000` | Per-command timeout; `0` disables the timeout |
 | `maxBufferBytes` | `64 MiB` | Output buffer limit per command |
-| `outputEncoding` | `"auto"` | `auto` \| `utf8` \| `gbk` \| `gb18030` \| `latin1`; set explicitly for cygwin/WSL svn builds |
+| `outputEncoding` | `"auto"` | `auto` \| `utf8` \| `gbk` \| `gb18030` \| `latin1`; set explicitly when auto mode cannot pick the right one |
 | `fileContentReader` | `null` | `(relativePath) => Promise<Buffer \| null>`; used for unversioned-file previews and conflict-marker scans |
 | `signal` | – | `AbortSignal` to cancel running commands |
 | `normalizeDiff` | `false` | When `true`, collapses whitespace-only changes and Markdown separator edits (the 0.1.x default) |
@@ -104,7 +106,8 @@ Two **independent** failure modes, with different fixes:
    code page, so non-ASCII paths can be mangled (`svn: warning: W155010: The node … was not found`).
    `cwd` is passed as UTF-16 and is *not* affected, so `add(paths, { splitByDirectory: true })` runs
    one `svn add` per directory and passes only file names. File names that are themselves non-ASCII
-   still need a Cygwin `svn` (now auto-discovered) or a `--targets` file.
+   still cannot be addressed by native Windows clients; this package accepts that limit rather than
+   switching to another svn client (a `--targets` file remains a workaround).
 2. **Binary misdetection.** svn's own binary heuristic (in `svn add` / `import`) treats text with many
    `0x80–0x9F` bytes as binary and sets `svn:mime-type=application/octet-stream`; if local
    `[auto-props]` also sets `svn:eol-style`, the add aborts with
@@ -149,13 +152,14 @@ Obsidian 插件共用，也可用于任意 Node.js 项目。
 
 ### 它做什么
 
-- 封装系统 `svn` 可执行文件（不打包二进制），自动探测常见安装位置并缓存候选列表。
+- 封装系统 `svn` 可执行文件（不打包二进制），只使用一个客户端：Windows 上固定用 TortoiseSVN
+  自带的 `svn.exe`（可用 `svnBinaryPath` 覆盖），其他平台用 `PATH` 里的 `svn`；不切换到其他客户端。
 - 安全解码 Windows 输出：无损 UTF-8 优先、GBK 回退、必要时可显式指定 —— 中文路径、提交信息与
   报错文本在 **svn 的输出里** 不会被改写。
 - 规避「把非 ASCII 路径**传给** svn」时才出现的两道 Windows 限制（见「Windows 与非 ASCII 路径」）：
   `add(paths, { splitByDirectory })` 按目录分组调用、`noAutoProps` 跳过本机 auto-props、
   `removeProperties()` 清掉 svn 内容探测写入的二进制属性。1.14 及更早的原生 Windows 客户端仍不能
-  可靠接收非 ASCII 路径参数 —— 候选列表现已收录 Cygwin 版 svn。
+  可靠接收非 ASCII 路径参数；这是本包接受的限制，不会因此改用其他 svn 客户端。
 - 把 `status` / `update` / `diff` / `log` 的输出解析成类型化结构，并覆盖多数封装会丢掉的 update
   状态列：属性更新、树冲突，以及 `C`/`G`/`R`/`E` 等状态。
 - 单独处理 `diff` 的**混排编码**：原生 Windows 的 `svn` 把 `Index:` / `---` / `+++` 路径头按本机
@@ -171,8 +175,9 @@ Obsidian 插件共用，也可用于任意 Node.js 项目。
 npm install @caesarloo/simple-svn-client
 ```
 
-需要已安装 `svn` 命令行客户端并位于 `PATH`（或用 `svnBinaryPath` 指定）。Windows 上装 TortoiseSVN
-时需勾选 "command line client tools"，也可用 SlikSvn / VisualSVN Server 的二进制。
+需要已安装 `svn` 命令行客户端。Windows 上本包**只**使用 TortoiseSVN 自带的客户端
+（`C:\Program Files\TortoiseSVN\bin\svn.exe`），安装时需勾选 "command line client tools"；
+装在别处时用 `svnBinaryPath` 指定。其他平台使用 `PATH` 里的 `svn`。
 
 验证：
 
@@ -215,12 +220,12 @@ await client.commit(paths, "提交备注", { autoAdd: true, assertNoConflicts: t
 
 | 键 | 缺省 | 含义 |
 | --- | --- | --- |
-| `svnBinaryPath` | `""` | 显式指定 `svn` 路径；留空则自动探测（配置路径 → 裸名 `svn` → 常见安装路径 → `PATH`） |
+| `svnBinaryPath` | `""` | 显式指定 `svn` 路径；留空时 Windows 用 TortoiseSVN 默认路径，其他平台用 `PATH` 里的 `svn`。始终只用这一个客户端 |
 | `enableDebugLog` | `false` | 把 `console` 作为日志器 |
 | `logger` | `null` | 可注入日志器（`debug`/`warn`/`error`）；`null` 表示静默 |
 | `timeoutMs` | `60000` | 单条命令超时；`0` 表示不设超时 |
 | `maxBufferBytes` | `64 MiB` | 单条命令输出缓冲上限 |
-| `outputEncoding` | `"auto"` | `auto` \| `utf8` \| `gbk` \| `gb18030` \| `latin1`；cygwin/WSL 版 svn 建议显式指定 |
+| `outputEncoding` | `"auto"` | `auto` \| `utf8` \| `gbk` \| `gb18030` \| `latin1`；auto 判不准时可显式指定 |
 | `fileContentReader` | `null` | `(relativePath) => Promise<Buffer \| null>`；用于未版本化文件预览与冲突标记扫描 |
 | `signal` | – | `AbortSignal`，用于取消正在执行的命令 |
 | `normalizeDiff` | `false` | 设为 `true` 时归并「仅空白不同」与 Markdown 分隔线改动（0.1.x 的默认行为） |
@@ -234,7 +239,8 @@ await client.commit(paths, "提交备注", { autoAdd: true, assertNoConflicts: t
 1. **路径参数**。原生 `svn.exe`（1.14 及更早）会按本地代码页转换命令行，非 ASCII 路径因此可能
    被破坏（`svn: warning: W155010: The node … was not found`）。`cwd` 走的是 UTF-16，不受影响，
    所以 `add(paths, { splitByDirectory: true })` 按目录各跑一次 `svn add`、只传文件名。文件名
-   本身含非 ASCII 时仍需 Cygwin 版 `svn`（已进候选列表）或改用 `--targets` 文件。
+   本身含非 ASCII 时原生 Windows 客户端仍可能无法寻址；这是本包接受的限制，不会改用其他 svn
+   客户端（可用 `--targets` 文件绕开）。
 2. **二进制误判**。svn 自带的二进制探测（在 `svn add` / `import` 里）会把含较多 `0x80–0x9F` 字节
    的文本判成 binary，并写入 `svn:mime-type=application/octet-stream`；若本机 `[auto-props]` 又设了
    `svn:eol-style`，add 直接中止：

@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-10
+
+### Changed（行为收紧）
+
+- **Windows 上只使用一个 svn：TortoiseSVN 自带的 `svn.exe`**（用户 2026-12-10 裁定「插件只能使用
+  一个 svn，禁止使用 Cygwin 版 svn 重试」）。撤掉 0.3.0 引入的多候选回退：
+  - 候选表从「TortoiseSVN + SlikSvn + VisualSVN + CollabNet + Cygwin」收敛为**只有 TortoiseSVN**
+    （`WIN32_SVN_PATH`）；未配置 `svnBinaryPath` 时不再探测 PATH，也不再 spawn `where` / `which`。
+  - 执行层遇到寻址类失败（`W155010` / `E155010` / `E200009`）或 `ENOENT` 时，**不再换下一个候选**，
+    直接把该客户端的结果/错误交给调用方；`isAddressingFailure()` 保留为诊断分类函数，不再触发切换。
+  - 非 Windows 平台仍用 `PATH` 里的 `svn`（同样只有一个客户端）。
+- README 同步：删除「也支持 SlikSvn / VisualSVN」「Cygwin 已进候选」等表述，写明 Windows 只认
+  TortoiseSVN，装在非默认位置时用 `svnBinaryPath` 指定。
+
+### Verified
+
+- `typecheck` 通过；`npm test` **143 例全绿**。原先锁定「候选回退」的 2 个用例改为锁定
+  「寻址失败/ENOENT 时只调用一次、不再换客户端」；新增「未配置 `svnBinaryPath` 时 Windows
+  只走 TortoiseSVN 固定路径」与「不再 spawn `where`/`which`」两个用例。
+
 ## [0.3.1] - 2026-12-08
 
 ### Fixed

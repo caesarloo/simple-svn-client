@@ -3,7 +3,7 @@
  * - 错误分类把「路径找不到」与「不是工作副本」分开（errors.ts）
  * - add 的三个 Windows 中文环境开关（--parents / --no-auto-props / splitByDirectory）
  * - removeProperties（清掉 svn 内容探测写入的二进制属性）
- * - 候选回退：原生 svn 无法寻址中文路径时自动换下一个候选
+ * - 单一 svn：不再有候选回退（v0.3.2 起只使用配置路径或 TortoiseSVN 固定路径）
  *
  * 全部基于 mock 的 execFile，不依赖本机是否安装 svn。
  */
@@ -194,35 +194,18 @@ describe("SvnClient.removeProperties：清掉内容探测写入的二进制属�
   });
 });
 
-describe("候选回退：原生 svn 无法寻址时换下一个候选", () => {
-  test("裸名 svn 报 W155010，随后候选成功即返回成功", async () => {
-    const calls = mockRouted((bin) => {
-      if (bin === "svn") {
-        return {
-          code: 1,
-          stderr:
-            "svn: warning: W155010: The node 'C:\\wc\\工作周报\\2026-12-08.md' was not found.\n" +
-            "svn: E200009: Could not add all targets because some targets don't exist",
-        };
-      }
-      return { stdout: "A         工作周报/2026-12-08.md\n" };
-    });
-    const client = new SvnClient("C:\\wc", { svnBinaryPath: "svn" });
-
-    const output = await client.add(["工作周报/2026-12-08.md"]);
-
-    expect(output).toContain("A");
-    expect(calls[0].bin).toBe("svn");
-    expect(calls.length).toBeGreaterThan(1); // 确实换过候选
-  });
-
-  test("所有候选都失败时，抛出的仍是 svn 的真实报错", async () => {
-    mockRouted(() => ({
+describe("单一 svn：寻址失败不再换客户端", () => {
+  test("配置的 svn 报 W155010 时直接抛出该报错，不再尝试其他 svn", async () => {
+    const calls = mockRouted(() => ({
       code: 1,
-      stderr: "svn: warning: W155010: The node 'x' was not found.",
+      stderr:
+        "svn: warning: W155010: The node 'C:\\wc\\工作周报\\2026-12-08.md' was not found.\n" +
+        "svn: E200009: Could not add all targets because some targets don't exist",
     }));
     const client = new SvnClient("C:\\wc", { svnBinaryPath: "svn" });
 
-    await expect(client.add(["x.md"])).rejects.toThrow(/W155010/);
+    await expect(client.add(["工作周报/2026-12-08.md"])).rejects.toThrow(/W155010/);
+    // 只调用一次 add：不再换下一个候选重试
+    expect(calls.filter((c) => c.args[0] === "add")).toHaveLength(1);
   });
 });
