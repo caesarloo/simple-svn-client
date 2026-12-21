@@ -531,7 +531,7 @@ describe("文件内容预览", () => {
   });
 });
 
-describe("v0.4.0：目录入参的内容扫描与独立的正文标记查询", () => {
+describe("v0.3.3：目录入参的内容扫描与独立的正文标记查询", () => {
   const MARKED = Buffer.from("<<<<<<< .mine\n本地内容\n=======\n仓库内容\n>>>>>>> .r19093\n", "utf8");
   const CLEAN = Buffer.from("# 正常笔记\n\n没有冲突标记\n", "utf8");
 

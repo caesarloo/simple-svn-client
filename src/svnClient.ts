@@ -75,7 +75,7 @@ export interface SvnClientOptions {
    */
   fileContentReader?: FileContentReader;
   /**
-   * 目录文件枚举器（v0.4.0 新增）。传了它，`findConflicts(paths)` / `scanConflictMarkers(paths)`
+   * 目录文件枚举器（v0.3.3 新增）。传了它，`findConflicts(paths)` / `scanConflictMarkers(paths)`
    * 才能把目录入参展开为目录下每个文件再做正文标记扫描；不传时目录入参的内容判据不覆盖
    * （显式的目录形态会直接报错，不会静默当作已检查——见 `expandConflictScanPaths`）。
    */
@@ -572,7 +572,7 @@ export class SvnClient {
   }
 
   /**
-   * 查找冲突（v0.2.0 新增；v0.4.0 起目录入参的内容判据会展开）。
+   * 查找冲突（v0.2.0 新增；v0.3.3 起目录入参的内容判据会展开）。
    *
    * 双保险（见《ZF03 冲突分析》§七/§八）：
    * ① `svn status` 的 conflict 状态位（可能被跨机同步的脏 `wc.db` 骗过）；
@@ -615,7 +615,7 @@ export class SvnClient {
   }
 
   /**
-   * 只扫描「文件正文里的冲突标记」（v0.4.0 新增），不看 SVN 状态位。
+   * 只扫描「文件正文里的冲突标记」（v0.3.3 新增），不看 SVN 状态位。
    *
    * 适用于：状态位干净、但正文可能早已被上游带进标记的文件（如 update 后对需求笔记巡检）。
    * `paths` 可以是文件，也可以是目录（目录需注入 `fileEnumerator` 才会展开）。

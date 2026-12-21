@@ -99,7 +99,7 @@ vaults.
 | `maxBufferBytes` | `64 MiB` | Output buffer limit per command |
 | `outputEncoding` | `"auto"` | `auto` \| `utf8` \| `gbk` \| `gb18030` \| `latin1`; set explicitly when auto mode cannot pick the right one |
 | `fileContentReader` | `null` | `(relativePath) => Promise<Buffer \| null>`; used for unversioned-file previews and conflict-marker scans |
-| `fileEnumerator` | `null` | `(relativePath) => Promise<string[] \| null>`; for a directory returns **all** file paths under it (relative to the working copy, same base as `fileContentReader`; recursively), for a file returns `null`. Required for directory inputs to be expanded by `findConflicts` / `scanConflictMarkers` content checks (added in 0.4.0) |
+| `fileEnumerator` | `null` | `(relativePath) => Promise<string[] \| null>`; for a directory returns **all** file paths under it (relative to the working copy, same base as `fileContentReader`; recursively), for a file returns `null`. Required for directory inputs to be expanded by `findConflicts` / `scanConflictMarkers` content checks (added in 0.3.3) |
 | `signal` | – | `AbortSignal` to cancel running commands |
 | `normalizeDiff` | `false` | When `true`, collapses whitespace-only changes and Markdown separator edits (the 0.1.x default) |
 | `legacyStatusMapping` | `false` | Restores the 0.1.x status mapping (`external` → `added`, dropping rare statuses) |
@@ -228,7 +228,7 @@ const markers = await client.scanConflictMarkers(["notes", "notes/a.md"]);
 `removeProperties`、`delete`、`revert`、`resolve`、`commit`、`diffFrontmatterFields`、`collectChanges`、
 `runSync`、`findConflicts`、`scanConflictMarkers`。
 
-> **目录入参的内容判据（0.4.0 新增）**：`findConflicts(paths)` / `scanConflictMarkers(paths)` 遇到目录时，
+> **目录入参的内容判据（0.3.3 新增）**：`findConflicts(paths)` / `scanConflictMarkers(paths)` 遇到目录时，
 > 只在注入了 `fileEnumerator` 时才会展开为目录内每个文件逐个扫正文；没有注入枚举器又传了明显的目录形态
 > （`.`、空串或以 `/`／`\` 结尾）会直接抛错，不再把它当文件静默跳过。普通无后缀路径在未注入枚举器时
 > 仍按文件处理（向后兼容）——要覆盖目录内容，请注入 `fileEnumerator`，不要依赖路径写法。
@@ -248,7 +248,7 @@ const markers = await client.scanConflictMarkers(["notes", "notes/a.md"]);
 | `maxBufferBytes` | `64 MiB` | 单条命令输出缓冲上限 |
 | `outputEncoding` | `"auto"` | `auto` \| `utf8` \| `gbk` \| `gb18030` \| `latin1`；auto 判不准时可显式指定 |
 | `fileContentReader` | `null` | `(relativePath) => Promise<Buffer \| null>`；用于未版本化文件预览与冲突标记扫描 |
-| `fileEnumerator` | `null` | `(relativePath) => Promise<string[] \| null>`；入参是目录时返回该目录下**全部文件**相对工作副本的路径（与 `fileContentReader` 同一基准，含子目录，递归），是文件时返回 `null`。`findConflicts` / `scanConflictMarkers` 的目录入参要靠它才能展开做正文标记扫描（0.4.0 新增） |
+| `fileEnumerator` | `null` | `(relativePath) => Promise<string[] \| null>`；入参是目录时返回该目录下**全部文件**相对工作副本的路径（与 `fileContentReader` 同一基准，含子目录，递归），是文件时返回 `null`。`findConflicts` / `scanConflictMarkers` 的目录入参要靠它才能展开做正文标记扫描（0.3.3 新增） |
 | `signal` | – | `AbortSignal`，用于取消正在执行的命令 |
 | `normalizeDiff` | `false` | 设为 `true` 时归并「仅空白不同」与 Markdown 分隔线改动（0.1.x 的默认行为） |
 | `legacyStatusMapping` | `false` | 恢复 0.1.x 的状态映射（`external` → `added`，丢弃冷门状态） |
