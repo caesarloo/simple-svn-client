@@ -1,6 +1,25 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] - 2026-12-21
+
+### Added
+
+- **目录入参的正文冲突标记扫描**：新增可选构造项 `fileEnumerator`（目录 → 递归的全部文件相对路径；
+  文件 → `null`）。注入后 `findConflicts(paths)` 与新增的 `scanConflictMarkers(paths)` 会把目录入参
+  展开为目录内每个文件，再逐个调 `fileContentReader` 扫描正文标记；旧的「传目录只扫 status、正文
+  静默漏掉」不再成立。底座仍不直接依赖 `fs`，列目录也由调用方注入。
+- 新增 `scanConflictMarkers(paths)`：只做「文件正文里的冲突标记」判据、不调用 `svn status`；未配置
+  `fileContentReader` 时明确抛错，单文件读取失败/返回 `null` 仍按旧语义跳过。
+- **无法展开时不再静默放过**：未注入 `fileEnumerator` 又传了明显目录形态（`.`、空串或以 `/`／`\` 结尾）
+  的路径时直接抛错；注入了枚举器但枚举失败时也带路径与原因抛错（`commit(..., assertNoConflicts)` 同样生效）。
+  无后缀目录与同名的无后缀文件在未注入枚举器时无法区分，仍按文件处理（向后兼容）。
+- README 英文与中文段同步补上 `fileEnumerator` / `scanConflictMarkers` 的用法与边界。
+
+### Verified
+
+- jest 新增 7 例：目录展开命中带标记文件、独立标记接口不调 `svn status`、目录路径去重、缺 reader 抛错、
+  缺枚举器的目录形态抛错、枚举失败抛错、`commit([目录], assertNoConflicts)` 被目录内标记拦下；
+  `npm run typecheck` 通过，`npm test` 150 例全绿。
 
 ## [0.3.2] - 2026-12-10
 

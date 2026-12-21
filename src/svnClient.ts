@@ -49,6 +49,17 @@ export type { SvnExecResult, SvnLogger } from "./exec";
 export type { SvnOutputEncoding } from "./encoding";
 export type { SummarizeEntry } from "./parsers";
 
+/** 文件内容读取器：相对工作副本路径 → 文件内容；读不到返回 null */
+export type FileContentReader = (relativePath: string) => Promise<Buffer | null>;
+
+/**
+ * 目录文件枚举器（与 fileContentReader 配套注入，保持客户端不直接依赖 fs）。
+ * - 入参为目录时：返回该目录下**全部文件**相对工作副本的路径（与 fileContentReader 同一基准，
+ *   含子目录，需由调用方递归列出）；
+ * - 入参为文件（或不是目录）时：返回 null。
+ */
+export type FileEnumerator = (relativePath: string) => Promise<string[] | null>;
+
 /** SvnClient 构造选项 */
 export interface SvnClientOptions {
   /** svn 可执行文件路径；留空则自动探测 PATH + 常见安装路径（如 TortoiseSVN） */
@@ -62,7 +73,13 @@ export interface SvnClientOptions {
    * 用于未版本化/新增文件的 diff 预览，以及冲突标记扫描；未配置时前者抛错、后者跳过。
    * 提供此回调可避免客户端直接依赖 Node 内置 fs 模块（Obsidian 社区审核要求）。
    */
-  fileContentReader?: (relativePath: string) => Promise<Buffer | null>;
+  fileContentReader?: FileContentReader;
+  /**
+   * 目录文件枚举器（v0.4.0 新增）。传了它，`findConflicts(paths)` / `scanConflictMarkers(paths)`
+   * 才能把目录入参展开为目录下每个文件再做正文标记扫描；不传时目录入参的内容判据不覆盖
+   * （显式的目录形态会直接报错，不会静默当作已检查——见 `expandConflictScanPaths`）。
+   */
+  fileEnumerator?: FileEnumerator;
   /** 日志器；默认 null（静默）。旧版无条件 console.warn/error，v0.2.0 起改为可注入 */
   logger?: SvnLogger | null;
   /** 输出编码；默认 "auto"（无损 UTF-8 优先 + GBK 回退）。cygwin/WSL 版 svn 可显式指定 "utf8" */
@@ -157,7 +174,8 @@ export class SvnClient {
   private readonly svnBinaryPath: string;
   private readonly enableDebugLog: boolean;
   private readonly timeoutMs: number;
-  private readonly fileContentReader: ((relativePath: string) => Promise<Buffer | null>) | null;
+  private readonly fileContentReader: FileContentReader | null;
+  private readonly fileEnumerator: FileEnumerator | null;
   private readonly logger: SvnLogger | null;
   private readonly encoding: SvnOutputEncoding;
   private readonly maxBufferBytes: number;
@@ -174,6 +192,7 @@ export class SvnClient {
     this.enableDebugLog = options.enableDebugLog ?? false;
     this.timeoutMs = options.timeoutMs ?? 60000;
     this.fileContentReader = options.fileContentReader ?? null;
+    this.fileEnumerator = options.fileEnumerator ?? null;
     this.logger = options.logger ?? (this.enableDebugLog ? console : null);
     this.encoding = options.outputEncoding ?? "auto";
     this.maxBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
@@ -553,11 +572,16 @@ export class SvnClient {
   }
 
   /**
-   * 查找冲突（v0.2.0 新增）。
+   * 查找冲突（v0.2.0 新增；v0.4.0 起目录入参的内容判据会展开）。
    *
    * 双保险（见《ZF03 冲突分析》§七/§八）：
    * ① `svn status` 的 conflict 状态位（可能被跨机同步的脏 `wc.db` 骗过）；
-   * ② 文件内容里的冲突标记行扫描（需要 `fileContentReader`；传 `paths` 时只扫这些路径）。
+   * ② 文件内容里的冲突标记行扫描（需要 `fileContentReader`）。
+   *
+   * `paths` 里的目录：注入 `fileEnumerator` 后先展开为目录下所有文件再逐文件扫内容；
+   * 未注入枚举器、又传了明显目录形态（`.`、空串或以 `/`／`\` 结尾）时直接报错，
+   * 不把目录当文件静默跳过。注意：内容判据始终以 `paths` 为范围——不传 `paths` 时
+   * 只做状态位判据（与旧版一致）。
    */
   async findConflicts(paths?: string[]): Promise<SvnConflict[]> {
     const conflicts: SvnConflict[] = [];
@@ -577,27 +601,99 @@ export class SvnClient {
     }
 
     if (this.fileContentReader && paths && paths.length > 0) {
-      for (const path of paths) {
-        try {
-          const buffer = await this.fileContentReader(path);
-          if (!buffer) {
-            continue;
-          }
-          const text = decodeSvnOutput(buffer, { encoding: this.encoding });
-          if (CONFLICT_MARKER_RE.test(text)) {
-            const key = `marker|${path}`;
-            if (!seen.has(key)) {
-              seen.add(key);
-              conflicts.push({ path, source: "marker", detail: "文件内含冲突标记" });
-            }
-          }
-        } catch {
-          // 读取失败不阻断检查（交由后续 svn 命令报错）
+      const markerConflicts = await this.scanConflictMarkers(paths);
+      for (const conflict of markerConflicts) {
+        const key = `${conflict.source}|${conflict.path}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          conflicts.push(conflict);
         }
       }
     }
 
     return conflicts;
+  }
+
+  /**
+   * 只扫描「文件正文里的冲突标记」（v0.4.0 新增），不看 SVN 状态位。
+   *
+   * 适用于：状态位干净、但正文可能早已被上游带进标记的文件（如 update 后对需求笔记巡检）。
+   * `paths` 可以是文件，也可以是目录（目录需注入 `fileEnumerator` 才会展开）。
+   * 未配置 `fileContentReader` 时抛错，避免调用方把「没扫」当作「没有问题」。
+   * 单个文件读取失败/返回 null 仍沿用旧版语义跳过（不阻断检查）；目录枚举失败则整体抛错。
+   */
+  async scanConflictMarkers(paths?: string[]): Promise<SvnConflict[]> {
+    if (!paths || paths.length === 0) {
+      return [];
+    }
+    this.validatePaths(paths);
+    if (!this.fileContentReader) {
+      throw new Error("未配置文件内容读取器（fileContentReader），无法扫描冲突标记");
+    }
+
+    const files = await this.expandConflictScanPaths(paths);
+    const conflicts: SvnConflict[] = [];
+    for (const path of files) {
+      try {
+        const buffer = await this.fileContentReader(path);
+        if (!buffer) {
+          continue;
+        }
+        const text = decodeSvnOutput(buffer, { encoding: this.encoding });
+        if (CONFLICT_MARKER_RE.test(text)) {
+          conflicts.push({ path, source: "marker", detail: "文件内含冲突标记" });
+        }
+      } catch {
+        // 读取失败不阻断检查（交由后续 svn 命令报错）
+      }
+    }
+    return conflicts;
+  }
+
+  /**
+   * 展开正文标记扫描的目标：目录走注入的 fileEnumerator；文件保持原路径。
+   * 没有枚举器时，明显的目录形态（`.`、空串或以 `/`／`\` 结尾）直接报错；
+   * 因为没有枚举器无法区分「无后缀目录」与「文件」，普通路径仍按文件交给 reader
+   * （reader 返回 null/抛错时按旧语义跳过）。
+   */
+  private async expandConflictScanPaths(paths: string[]): Promise<string[]> {
+    const files: string[] = [];
+    const seen = new Set<string>();
+    const add = (filePath: string): void => {
+      if (!filePath || seen.has(filePath)) {
+        return;
+      }
+      seen.add(filePath);
+      files.push(filePath);
+    };
+
+    for (const input of paths) {
+      if (!this.fileEnumerator) {
+        if (input === "." || input === "" || /[\\/]$/.test(input)) {
+          throw new Error(
+            `目录入参「${input}」无法展开：未配置文件枚举器（fileEnumerator），不能确认目录内文件的冲突标记`
+          );
+        }
+        add(input);
+        continue;
+      }
+
+      let listed: string[] | null;
+      try {
+        listed = await this.fileEnumerator(input);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`目录枚举失败：${input}（${message}）`);
+      }
+      if (listed === null) {
+        add(input);
+      } else {
+        for (const filePath of listed) {
+          add(filePath);
+        }
+      }
+    }
+    return files;
   }
 
   /** 是否存在未解决冲突（v0.2.0 新增） */

@@ -530,3 +530,98 @@ describe("文件内容预览", () => {
     await expect(client.diff("a.png")).rejects.toThrow("可能为二进制文件");
   });
 });
+
+describe("v0.4.0：目录入参的内容扫描与独立的正文标记查询", () => {
+  const MARKED = Buffer.from("<<<<<<< .mine\n本地内容\n=======\n仓库内容\n>>>>>>> .r19093\n", "utf8");
+  const CLEAN = Buffer.from("# 正常笔记\n\n没有冲突标记\n", "utf8");
+
+  beforeEach(() => {
+    mockExecFile.mockClear();
+  });
+
+  test("findConflicts(目录)：经注入的 fileEnumerator 展开为文件后逐个扫描正文标记", async () => {
+    mockRoutes([{ match: (a) => a[0] === "status", stdout: '<status><target path="."></target></status>' }]);
+    const files: Record<string, Buffer> = {
+      "需求笔记/a.md": MARKED,
+      "需求笔记/子目录/b.md": MARKED,
+      "需求笔记/正常.md": CLEAN,
+    };
+    const reads: string[] = [];
+    const client = new SvnClient("c:/work", {
+      fileContentReader: async (p) => {
+        reads.push(p);
+        return files[p] ?? null;
+      },
+      fileEnumerator: async (p) =>
+        p === "需求笔记" ? ["需求笔记/a.md", "需求笔记/子目录/b.md", "需求笔记/正常.md"] : null,
+    });
+
+    expect(await client.findConflicts(["需求笔记"])).toEqual([
+      { path: "需求笔记/a.md", source: "marker", detail: "文件内含冲突标记" },
+      { path: "需求笔记/子目录/b.md", source: "marker", detail: "文件内含冲突标记" },
+    ]);
+    expect(reads).toEqual(["需求笔记/a.md", "需求笔记/子目录/b.md", "需求笔记/正常.md"]);
+  });
+
+  test("scanConflictMarkers(显式文件)：只做正文判据，不调用 status；仍可复用标记扫描", async () => {
+    mockRoutes([]); // 若调了任何 svn 命令都会落到 unexpected svn args
+    const client = new SvnClient("c:/work", {
+      fileContentReader: async (p) => (p === "x.md" ? MARKED : CLEAN),
+    });
+
+    await expect(client.scanConflictMarkers(["x.md", "正常.md"])).resolves.toEqual([
+      { path: "x.md", source: "marker", detail: "文件内含冲突标记" },
+    ]);
+  });
+
+  test("scanConflictMarkers(目录) 同样展开，路径去重且只扫一次", async () => {
+    const reads: string[] = [];
+    const client = new SvnClient("c:/work", {
+      fileContentReader: async (p) => {
+        reads.push(p);
+        return MARKED;
+      },
+      fileEnumerator: async (p) => (p === "需求笔记" ? ["需求笔记/a.md", "需求笔记/a.md", "需求笔记/b.md"] : null),
+    });
+    await expect(client.scanConflictMarkers(["需求笔记", "需求笔记/a.md"])).resolves.toHaveLength(2);
+    expect(reads).toEqual(["需求笔记/a.md", "需求笔记/b.md"]);
+  });
+
+  test("未注入 fileContentReader 时，独立的正文扫描接口明确报错（不报「没冲突」）", async () => {
+    mockRoutes([]);
+    const client = new SvnClient("c:/work");
+    await expect(client.scanConflictMarkers(["x.md"])).rejects.toThrow("未配置文件内容读取器（fileContentReader）");
+  });
+
+  test("目录形态路径但未注入 fileEnumerator：显式报错，不静默当作已检查", async () => {
+    mockRoutes([{ match: (a) => a[0] === "status", stdout: '<status><target path="."></target></status>' }]);
+    const client = new SvnClient("c:/work", { fileContentReader: async () => CLEAN });
+    await expect(client.findConflicts(["需求笔记/"])).rejects.toThrow("未配置文件枚举器（fileEnumerator）");
+    await expect(client.scanConflictMarkers(["."])).rejects.toThrow("未配置文件枚举器（fileEnumerator）");
+  });
+
+  test("目录枚举失败时向上抛错（带路径与原因）", async () => {
+    mockRoutes([{ match: (a) => a[0] === "status", stdout: '<status><target path="."></target></status>' }]);
+    const client = new SvnClient("c:/work", {
+      fileContentReader: async () => CLEAN,
+      fileEnumerator: async () => {
+        throw new Error("adapter.list ENOENT");
+      },
+    });
+    await expect(client.findConflicts(["需求笔记"])).rejects.toThrow(
+      "目录枚举失败：需求笔记（adapter.list ENOENT）"
+    );
+  });
+
+  test("commit([目录], assertNoConflicts) 会被目录内文件的正文标记拦下，不发起 commit", async () => {
+    mockRoutes([{ match: (a) => a[0] === "status", stdout: '<status><target path="."></target></status>' }]);
+    const client = new SvnClient("c:/work", {
+      fileContentReader: async (p) => (p === "需求笔记/a.md" ? MARKED : CLEAN),
+      fileEnumerator: async (p) => (p === "需求笔记" ? ["需求笔记/a.md"] : null),
+    });
+    await expect(client.commit(["需求笔记"], "提交", { assertNoConflicts: true })).rejects.toThrow(
+      "需求笔记/a.md（marker）"
+    );
+    expect(mockExecFile.mock.calls.some((call) => (call[1] as string[])[0] === "commit")).toBe(false);
+  });
+});

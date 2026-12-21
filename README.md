@@ -58,6 +58,9 @@ import { SvnClient, runSync } from "@caesarloo/simple-svn-client";
 const client = new SvnClient("<path-to-working-copy>", {
   // Optional: read file content yourself (keeps this package free of `fs`)
   fileContentReader: async (relativePath) => myVaultAdapter.readBinary(relativePath),
+  // Optional: list all files under a directory (recursively); return null for a file path.
+  // Required when directory inputs should have their file *contents* scanned for conflict markers.
+  fileEnumerator: async (relativePath) => listFilesRecursivelyOrNull(relativePath),
 });
 
 if (await client.isAvailable()) {
@@ -73,11 +76,14 @@ console.log(sync.ok, sync.message, sync.snapshot);
 // Conflict guard: refuse to commit while anything is unresolved
 await client.assertNoConflicts(paths);            // throws SvnError(kind: "conflict")
 await client.commit(paths, "message", { autoAdd: true, assertNoConflicts: true });
+
+// Marker-only scan (no svn status): files or directories (directories need fileEnumerator)
+const markers = await client.scanConflictMarkers(["notes", "notes/a.md"]);
 ```
 
 Common operations: `status`, `update`, `diff`, `diffSummarize`, `log`, `logRange`, `cat`, `add`,
 `removeProperties`, `delete`, `revert`, `resolve`, `commit`, `diffFrontmatterFields`, `collectChanges`,
-`runSync`.
+`runSync`, `findConflicts`, `scanConflictMarkers`.
 
 ### Configuration
 
@@ -93,6 +99,7 @@ vaults.
 | `maxBufferBytes` | `64 MiB` | Output buffer limit per command |
 | `outputEncoding` | `"auto"` | `auto` \| `utf8` \| `gbk` \| `gb18030` \| `latin1`; set explicitly when auto mode cannot pick the right one |
 | `fileContentReader` | `null` | `(relativePath) => Promise<Buffer \| null>`; used for unversioned-file previews and conflict-marker scans |
+| `fileEnumerator` | `null` | `(relativePath) => Promise<string[] \| null>`; for a directory returns **all** file paths under it (relative to the working copy, same base as `fileContentReader`; recursively), for a file returns `null`. Required for directory inputs to be expanded by `findConflicts` / `scanConflictMarkers` content checks (added in 0.4.0) |
 | `signal` | – | `AbortSignal` to cancel running commands |
 | `normalizeDiff` | `false` | When `true`, collapses whitespace-only changes and Markdown separator edits (the 0.1.x default) |
 | `legacyStatusMapping` | `false` | Restores the 0.1.x status mapping (`external` → `added`, dropping rare statuses) |
@@ -135,7 +142,8 @@ non-ASCII path; `notVersioned` is the self-healable one (add, then retry).
 - Does **not** resolve conflicts automatically. `resolve()` defaults to `--accept working`, which
   *keeps* the conflict markers in the file; only use it when you intend to keep the working version.
 - Does **not** read or write files by itself — the caller injects `fileContentReader`
-  (this is what keeps the package free of Node's `fs`, as required for Obsidian community review).
+  and, for directory expansion, `fileEnumerator` (this is what keeps the package free of Node's `fs`,
+  as required for Obsidian community review).
 - Does **not** merge revisions or rewrite history; it only exposes what `svn` reports.
 
 ### License
@@ -193,6 +201,9 @@ import { SvnClient, runSync } from "@caesarloo/simple-svn-client";
 const client = new SvnClient("<工作副本路径>", {
   // 可选：由调用方读文件内容（本包因此不依赖 fs）
   fileContentReader: async (relativePath) => myVaultAdapter.readBinary(relativePath),
+  // 可选：列出一个目录下的全部文件（含子目录，递归）；入参是文件时返回 null。
+  // 要让 findConflicts / scanConflictMarkers 的目录入参连文件正文一起查，必须注入它。
+  fileEnumerator: async (relativePath) => listFilesRecursivelyOrNull(relativePath),
 });
 
 if (await client.isAvailable()) {
@@ -208,11 +219,21 @@ console.log(sync.ok, sync.message, sync.snapshot);
 // 冲突守卫：有未解决冲突时拒绝提交
 await client.assertNoConflicts(paths);            // 抛 SvnError(kind: "conflict")
 await client.commit(paths, "提交备注", { autoAdd: true, assertNoConflicts: true });
+
+// 只看文件正文里的冲突标记（不查 svn 状态位）：可传文件或目录（目录需注入 fileEnumerator）
+const markers = await client.scanConflictMarkers(["notes", "notes/a.md"]);
 ```
 
 常用操作：`status`、`update`、`diff`、`diffSummarize`、`log`、`logRange`、`cat`、`add`、
 `removeProperties`、`delete`、`revert`、`resolve`、`commit`、`diffFrontmatterFields`、`collectChanges`、
-`runSync`。
+`runSync`、`findConflicts`、`scanConflictMarkers`。
+
+> **目录入参的内容判据（0.4.0 新增）**：`findConflicts(paths)` / `scanConflictMarkers(paths)` 遇到目录时，
+> 只在注入了 `fileEnumerator` 时才会展开为目录内每个文件逐个扫正文；没有注入枚举器又传了明显的目录形态
+> （`.`、空串或以 `/`／`\` 结尾）会直接抛错，不再把它当文件静默跳过。普通无后缀路径在未注入枚举器时
+> 仍按文件处理（向后兼容）——要覆盖目录内容，请注入 `fileEnumerator`，不要依赖路径写法。
+> 新增独立的 `scanConflictMarkers(paths)`：只做正文标记判据、不调用 `svn status`，未配置
+> `fileContentReader` 时直接抛错（避免把「没扫」当「没问题」）；单文件读取失败/返回 null 仍按旧语义跳过。
 
 ### 配置
 
@@ -227,6 +248,7 @@ await client.commit(paths, "提交备注", { autoAdd: true, assertNoConflicts: t
 | `maxBufferBytes` | `64 MiB` | 单条命令输出缓冲上限 |
 | `outputEncoding` | `"auto"` | `auto` \| `utf8` \| `gbk` \| `gb18030` \| `latin1`；auto 判不准时可显式指定 |
 | `fileContentReader` | `null` | `(relativePath) => Promise<Buffer \| null>`；用于未版本化文件预览与冲突标记扫描 |
+| `fileEnumerator` | `null` | `(relativePath) => Promise<string[] \| null>`；入参是目录时返回该目录下**全部文件**相对工作副本的路径（与 `fileContentReader` 同一基准，含子目录，递归），是文件时返回 `null`。`findConflicts` / `scanConflictMarkers` 的目录入参要靠它才能展开做正文标记扫描（0.4.0 新增） |
 | `signal` | – | `AbortSignal`，用于取消正在执行的命令 |
 | `normalizeDiff` | `false` | 设为 `true` 时归并「仅空白不同」与 Markdown 分隔线改动（0.1.x 的默认行为） |
 | `legacyStatusMapping` | `false` | 恢复 0.1.x 的状态映射（`external` → `added`，丢弃冷门状态） |
@@ -267,8 +289,8 @@ await client.commit(paths, "提交备注", { autoAdd: true, assertNoConflicts: t
 - **不**实现 Subversion 协议 —— 它是 CLI 封装，不是库级绑定。
 - **不**自动解决冲突。`resolve()` 默认 `--accept working`，会把冲突标记**留在文件里**；
   只有确实打算保留工作区版本时才用它。
-- **不**自行读写文件 —— 由调用方注入 `fileContentReader`（这也是本包完全不依赖 Node `fs`、
-  满足 Obsidian 社区审核要求的原因）。
+- **不**自行读写文件 —— 由调用方注入 `fileContentReader`；列目录同样由调用方注入 `fileEnumerator`
+  （这也是本包完全不依赖 Node `fs`、满足 Obsidian 社区审核要求的原因）。
 - **不**做版本合并或历史改写；只如实反映 `svn` 报告的内容。
 
 ### License

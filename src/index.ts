@@ -7,6 +7,8 @@
 export { SvnClient, isSvnWorkingCopy, runSync } from "./svnClient";
 export type {
   SvnClientOptions,
+  FileContentReader,
+  FileEnumerator,
   AddOptions,
   CommitOptions,
   ResolveOptions,
